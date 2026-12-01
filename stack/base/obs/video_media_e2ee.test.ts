@@ -245,3 +245,104 @@ test("staged short video with larger JPEG preview uploads __ud-preview and DURAT
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("clamps 5+ minute video duration to 299999 ms across E2EE and plain OBS uploads while keeping <=5 min and audio intact", async () => {
+  const f = await fixture(256);
+  const sentMetas: Array<Record<string, string>> = [];
+  const obsParams: Array<Record<string, string | undefined>> = [];
+  const obs = new LineObs({
+    authToken: "synthetic-token",
+    profile: { mid: "u-self" },
+    getReqseq: async () => 1,
+    e2ee: {
+      deriveKeyMaterial: f.e2ee.deriveKeyMaterial.bind(f.e2ee),
+      encryptByKeyMaterial: f.e2ee.encryptByKeyMaterial.bind(f.e2ee),
+      encryptE2EEMessage: async () => [Buffer.from("synthetic envelope")],
+    },
+    talk: {
+      sendMessage: async (message: { contentMetadata: Record<string, string> }) => {
+        sentMetas.push(message.contentMetadata);
+        return { ...message, id: `msg-${sentMetas.length}` };
+      },
+    },
+  } as never);
+  obs.uploadObjectForService = (async (upload: { params?: Record<string, string | undefined> }) => {
+    obsParams.push(upload.params ?? {});
+    return { objId: "long-obj", objHash: "long-hash", headers: new Headers() };
+  }) as never;
+
+  const root = await mkdtemp(join(tmpdir(), "vyline-long-video-"));
+  try {
+    const source = join(root, "long.mp4");
+    await writeFile(source, f.plain);
+
+    // E2EE file upload: >5 min video clamped to 299999
+    await obs.uploadMediaByE2EEFromFile({
+      dataPath: source,
+      size: f.plain.length,
+      mimeType: "video/mp4",
+      oType: "video",
+      to: "u-synthetic",
+      filename: "long.mp4",
+      durationMs: 615_000,
+    });
+    expect(sentMetas.at(-1)?.DURATION).toBe("299999");
+
+    // E2EE file upload: exact 5 min (300,000 ms) preserved
+    await obs.uploadMediaByE2EEFromFile({
+      dataPath: source,
+      size: f.plain.length,
+      mimeType: "video/mp4",
+      oType: "video",
+      to: "u-synthetic",
+      filename: "exact5m.mp4",
+      durationMs: 300_000,
+    });
+    expect(sentMetas.at(-1)?.DURATION).toBe("300000");
+
+    // E2EE file upload: >5 min audio is NOT clamped
+    await obs.uploadMediaByE2EEFromFile({
+      dataPath: source,
+      size: f.plain.length,
+      mimeType: "audio/mp4",
+      oType: "audio",
+      to: "u-synthetic",
+      filename: "long.m4a",
+      durationMs: 615_000,
+    });
+    expect(sentMetas.at(-1)?.DURATION).toBe("615000");
+
+    // E2EE blob upload: >5 min video clamped to 299999
+    await obs.uploadMediaByE2EE({
+      data: new Blob([new Uint8Array(f.plain)], { type: "video/mp4" }),
+      oType: "video",
+      to: "u-synthetic",
+      filename: "long-blob.mp4",
+      durationMs: 420_000,
+    });
+    expect(sentMetas.at(-1)?.DURATION).toBe("299999");
+
+    // Plain OBS talk upload: >5 min video clamped to 299999, >5 min audio preserved
+    await obs.uploadObjTalk(
+      "u-synthetic",
+      "video",
+      new Blob([new Uint8Array(f.plain)], { type: "video/mp4" }),
+      undefined,
+      "long.mp4",
+      450_000,
+    );
+    expect(obsParams.at(-1)?.duration).toBe("299999");
+
+    await obs.uploadObjTalk(
+      "u-synthetic",
+      "audio",
+      new Blob([new Uint8Array(f.plain)], { type: "audio/mp4" }),
+      undefined,
+      "long.m4a",
+      450_000,
+    );
+    expect(obsParams.at(-1)?.duration).toBe("450000");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

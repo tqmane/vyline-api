@@ -73,10 +73,21 @@ interface E2eeMediaKeys {
 }
 
 const E2EE_MEDIA_TAG_BYTES = 32;
-const DEFAULT_MAX_E2EE_MEDIA_BYTES = 10 * 1024 * 1024 * 1024;
+const DEFAULT_MAX_E2EE_MEDIA_BYTES = Number.MAX_SAFE_INTEGER;
+
+/** LINE's official 5-minute video duration threshold (300,000 ms). */
+export const LINE_MAX_VIDEO_DURATION_MS = 300_000;
+/** Clamped duration reported for 5+ minute videos (mirrors PrtivateLEIN HighQualityPhoto). */
+export const LINE_CLAMPED_VIDEO_DURATION_MS = 299_999;
+
+export function normalizeVideoDurationMs(durationMs: number): number {
+  return durationMs > LINE_MAX_VIDEO_DURATION_MS
+    ? LINE_CLAMPED_VIDEO_DURATION_MS
+    : durationMs;
+}
 
 function assertMediaByteLimit(maxBytes: number): void {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0 || maxBytes > DEFAULT_MAX_E2EE_MEDIA_BYTES) {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
     throw new Error("media byte limit is invalid");
   }
 }
@@ -429,9 +440,13 @@ export class LineObs {
       param.type = "image";
     } else if (type === "audio" || type === "video") {
       // LINE uses this obs param verbatim as the displayed length (it does not
-      // recompute it from the uploaded file), so a caller-supplied real duration
-      // must be honoured; keep the historical value as the fallback.
-      param.duration = (durationMs ?? 1919).toString();
+      // recompute it from the uploaded file). Clamp 5+ minute videos to 299,999 ms
+      // so LINE's 5-minute video limit does not reject longer uploads.
+      const effectiveDuration =
+        type === "video" && durationMs != null
+          ? normalizeVideoDurationMs(durationMs)
+          : (durationMs ?? 1919);
+      param.duration = effectiveDuration.toString();
     }
     const toType: "talk" | "g2" = to[0] === "m" || to[0] === "t" ? "g2" : "talk";
     if (mute && toType !== "talk") {
@@ -587,7 +602,11 @@ export class LineObs {
       params["type"] = "image";
     }
     if (type === "audio" || type === "video") {
-      params["duration"] = (durationMs ?? 1919).toString();
+      const effectiveDuration =
+        type === "video" && durationMs != null
+          ? normalizeVideoDurationMs(durationMs)
+          : (durationMs ?? 1919);
+      params["duration"] = effectiveDuration.toString();
     }
     const toType: "talk" | "g2" = to[0] === "m" || to[0] === "t" ? "g2" : "talk";
     if (options.mute && toType !== "talk") {
@@ -742,6 +761,7 @@ export class LineObs {
     oType: ObjType;
     to: string;
     filename?: string;
+    durationMs?: number;
     /** Optional thumbnail; encrypted with the same keyMaterial. #103. */
     preview?: Blob;
     relatedMessageId?: string;
@@ -862,6 +882,13 @@ export class LineObs {
       e2ee,
       contentMetadata: {
         ...(options.mute ? { NOTIFICATION_DISABLED: "true" } : {}),
+        ...(options.durationMs != null && (oType === "audio" || oType === "video")
+          ? {
+              DURATION: String(
+                oType === "video" ? normalizeVideoDurationMs(options.durationMs) : options.durationMs,
+              ),
+            }
+          : {}),
         SID: obsNamespace,
         OID: objId,
         FILE_SIZE: (oType === "video" ? data.size : edata.size).toString(),
@@ -1048,7 +1075,14 @@ export class LineObs {
         contentMetadata: {
           ...(options.mute ? { NOTIFICATION_DISABLED: "true" } : {}),
           ...(options.durationMs != null && (oType === "audio" || oType === "video")
-            ? { DURATION: String(options.durationMs) } : {}),
+            ? {
+                DURATION: String(
+                  oType === "video"
+                    ? normalizeVideoDurationMs(options.durationMs)
+                    : options.durationMs,
+                ),
+              }
+            : {}),
           SID: obsNamespace,
           OID: objId,
           FILE_SIZE: (oType === "video" ? size : encrypted.size).toString(),
