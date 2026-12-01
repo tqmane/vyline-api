@@ -54,6 +54,11 @@ interface E2eeMediaKeys {
     macKey: Buffer;
     nonce: Buffer;
 }
+/** LINE's official 5-minute video duration threshold (300,000 ms). */
+export declare const LINE_MAX_VIDEO_DURATION_MS = 300000;
+/** Clamped duration reported for 5+ minute videos (mirrors PrtivateLEIN HighQualityPhoto). */
+export declare const LINE_CLAMPED_VIDEO_DURATION_MS = 299999;
+export declare function normalizeVideoDurationMs(durationMs: number): number;
 /** Encrypt one media file with bounded buffers and append LINE's HMAC tag. */
 export declare function encryptE2eeMediaFile(sourcePath: string, targetPath: string, keys: E2eeMediaKeys, maxBytes?: number, signal?: AbortSignal, isVideo?: boolean): Promise<E2eeMediaFileResult>;
 /**
@@ -157,6 +162,7 @@ export declare class LineObs {
         oType: ObjType;
         to: string;
         filename?: string;
+        durationMs?: number;
         /** Optional thumbnail; encrypted with the same keyMaterial. #103. */
         preview?: Blob;
         relatedMessageId?: string;
