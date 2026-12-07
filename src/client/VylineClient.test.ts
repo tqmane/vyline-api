@@ -2,6 +2,7 @@ import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { BaseClient } from "@vyline/protocol/stack/base";
 import { type NestedArray, Protocols, Thrift } from "@vyline/protocol/stack/thrift";
 import type { DesktopProfile } from "../desktop/types.js";
 import {
@@ -135,5 +136,78 @@ describe("VylineClient V3 direct LEGY transport", () => {
     expect(await client.base.storage.get("refreshToken")).toBe("rotated-refresh-token");
     expect(await client.base.storage.get("expire")).toBe(1790360000);
     expect(client.base.legy.encrypted).toBe(false);
+  });
+
+  test("IOSIPAD QR login uses official createQrCodeForSecure and qrCodeLoginForSecure", async () => {
+    const wire = new Thrift();
+    const calledMethods: string[] = [];
+    let qrLoginRequestFields: Record<number, unknown> | undefined;
+
+    const base = new BaseClient({
+      device: "IOSIPAD",
+      endpoint: "legy-jp.line-apps.com",
+      legy: { encrypted: false },
+      fetch: (async (input: RequestInfo | URL) => {
+        const req = input instanceof Request ? input : new Request(input);
+        const body = wire.readThrift(new Uint8Array(await req.arrayBuffer()), Protocols[4]);
+        const fname = body._info.fname;
+        calledMethods.push(fname);
+        if (fname === "createSession") {
+          const payload: NestedArray = [[12, 0, [[11, 1, "synthetic-sqr-session"]]]];
+          return new Response(new Uint8Array(wire.writeThrift(payload, fname, Protocols[4])));
+        }
+        if (fname === "createQrCodeForSecure") {
+          const payload: NestedArray = [
+            [
+              12,
+              0,
+              [
+                [11, 1, "line://au/q/synthetic"],
+                [8, 2, 2],
+                [8, 3, 150],
+                [11, 4, "synthetic-nonce-32chars"],
+              ],
+            ],
+          ];
+          return new Response(new Uint8Array(wire.writeThrift(payload, fname, Protocols[4])));
+        }
+        if (fname === "qrCodeLoginForSecure") {
+          qrLoginRequestFields = body.data[1] as Record<number, unknown>;
+          const payload: NestedArray = [
+            [
+              12,
+              0,
+              [
+                [11, 1, "synthetic-qr-cert"],
+                [11, 2, "synthetic-v1-opaque-token"],
+                [10, 3, 1790000000],
+                [11, 5, "u00000000000000000000000000000003"],
+              ],
+            ],
+          ];
+          return new Response(new Uint8Array(wire.writeThrift(payload, fname, Protocols[4])));
+        }
+        return new Response(new Uint8Array(wire.writeThrift([[12, 0, []]], fname, Protocols[4])));
+      }) as unknown as typeof fetch,
+    });
+    spyOn(base.e2ee, "registerE2EEKeyPair").mockResolvedValue(undefined as never);
+
+    await base.loginProcess.withQrCode();
+
+    expect(calledMethods).toEqual([
+      "createSession",
+      "createQrCodeForSecure",
+      "checkQrCodeVerified",
+      "verifyCertificate",
+      "qrCodeLoginForSecure",
+    ]);
+    expect(qrLoginRequestFields).toEqual({
+      1: "synthetic-sqr-session",
+      2: "iPad",
+      3: true,
+      4: "synthetic-nonce-32chars",
+    });
+    expect(base.authToken).toBe("synthetic-v1-opaque-token");
+    expect(await base.storage.get("qrCert")).toBe("synthetic-qr-cert");
   });
 });
