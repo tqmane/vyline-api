@@ -30,6 +30,10 @@ export interface VylineLoginInit {
   /** 省略時は VYLINE_DEVICE / IOSIPAD */
   deviceMode?: VylineDeviceMode | string;
   desktopKeysPath?: string;
+  /** LEGY /enc 暗号化ゲートウェイの使用有無（既定 false: 直接 /S4・/SYNC4 へ送信） */
+  legyEncrypted?: boolean | "auto";
+  /** refreshToken 復元時に既存の accessToken を x-line-access へ引き継ぐ場合に指定 */
+  authToken?: string;
 }
 
 export function applyDesktopHeaders(client: Client, profile: DesktopProfile): void {
@@ -45,6 +49,9 @@ function createBase(init: VylineLoginInit): { base: BaseClient; mode: VylineDevi
     ...(isDesktopEmulation(mode) ? { version: init.profile.identity.appVersion } : {}),
     endpoint,
     storage: new VylineFileStorage(init.storagePath),
+    // LEGY /enc returns HTTP 404 (x-lcr=386) across device types; direct HTTPS /S4 & /SYNC4
+    // accept V3 JWT tokens directly (verified on ANDROIDSECONDARY).
+    legy: { encrypted: init.legyEncrypted ?? false },
   });
 
   if (isDesktopEmulation(mode)) {
@@ -214,8 +221,16 @@ export async function loginWithToken(
 
 export async function loginWithStoredRefreshToken(init: VylineLoginInit): Promise<VylineClient> {
   const { base, mode } = createBase(init);
-  const task = base.auth.tryRefreshToken();
-  return returnOnIssuedAuthToken(base, init.profile, mode, init.desktopKeysPath, task);
+  if (init.authToken) {
+    base.authToken = init.authToken;
+  }
+  await base.auth.tryRefreshToken();
+  if (!base.authToken) {
+    throw new Error("refresh completed without auth token");
+  }
+  if (isDesktopEmulation(mode)) patchDesktopTransport(base, init.profile);
+  continuePostAuthFinalize(base, init.profile, mode, init.desktopKeysPath, Promise.resolve());
+  return new Client(base);
 }
 
 export async function sendText(
